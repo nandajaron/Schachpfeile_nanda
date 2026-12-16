@@ -77,6 +77,7 @@
     $('#npf-auto').classList.toggle('on', autoClear);
     $('#npf-opp').classList.toggle('on', showOpp);
     $('#npf-mine').classList.toggle('on', showMine);
+    $('#npf-opp').style.opacity = $('#npf-mine').style.opacity = helpAllowed() ? '1' : '0.35';
     $('#npf-lock').classList.toggle('on', lock);
     $('#npf-lock').textContent = lock ? '🔒' : '🔓';
     $('.dot').style.background = COLORS[colorIdx];
@@ -88,8 +89,14 @@
   }
   $('#npf-draw').onclick = () => { drawMode = !drawMode; updateUI(); };
   $('#npf-color').onclick = () => { colorIdx = (colorIdx + 1) % COLORS.length; updateUI(); };
-  $('#npf-opp').onclick = () => { showOpp = !showOpp; lastAutoSig = null; updateUI(); renderAuto(); };
-  $('#npf-mine').onclick = () => { showMine = !showMine; lastAutoSig = null; updateUI(); renderAuto(); };
+  function blocked() {
+    if (helpAllowed()) return false;
+    alert('GEGNER und ICH gehen nur gegen Bots, in der Analyse und bei Rätseln.\n\n'
+      + 'In Partien gegen Menschen ist so eine Hilfe bei chess.com verboten und kann zur Sperre deines Accounts führen.');
+    return true;
+  }
+  $('#npf-opp').onclick = () => { if (blocked()) return; showOpp = !showOpp; lastAutoSig = null; updateUI(); renderAuto(); };
+  $('#npf-mine').onclick = () => { if (blocked()) return; showMine = !showMine; lastAutoSig = null; updateUI(); renderAuto(); };
   $('#npf-snap').onclick = () => { snap = !snap; store('npf_snap', snap); updateUI(); };
   $('#npf-auto').onclick = () => { autoClear = !autoClear; store('npf_auto', autoClear); updateUI(); };
   $('#npf-lock').onclick = () => {
@@ -102,6 +109,11 @@
     marks.clear(); showOpp = false; showMine = false; lastAutoSig = null;
     updateUI(); render(); renderAuto();
   };
+
+  // ---------- Fair Play ----------
+  // Alle Züge einblenden ist in Partien gegen Menschen auf chess.com nicht erlaubt.
+  const ALLOWED = /^\/(play\/computer|computer|analysis|puzzles?|lessons?|practice|drills|explorer|learn|classroom|play\/coach)/;
+  const helpAllowed = () => ALLOWED.test(location.pathname);
 
   // ---------- Stellung lesen ----------
   // Figuren werden breit gesucht: im Brett, in seinem Shadow-DOM und notfalls in der ganzen Seite.
@@ -135,9 +147,54 @@
     return list;
   }
 
+  // Ausrichtung über die Randbeschriftung (1..8 / a..h) des Bretts erkennen
+  function coordFlip() {
+    const texts = Array.from(board.querySelectorAll('svg text, .coordinate, [class*="coord"]'));
+    const find = (t) => texts.find((e) => (e.textContent || '').trim() === t);
+    const t1 = find('1'), t8 = find('8');
+    if (t1 && t8) return t8.getBoundingClientRect().top > t1.getBoundingClientRect().top;
+    const ta = find('a'), th = find('h');
+    if (ta && th) return ta.getBoundingClientRect().left > th.getBoundingClientRect().left;
+    return null;
+  }
+
+  // chess.com-Brett kennt die Stellung intern als FEN (auch wenn es als Canvas-Bild gezeichnet wird)
+  function readFromGame() {
+    const g = board.game;
+    if (!g || typeof g.getFEN !== 'function') return null;
+    let fen;
+    try { fen = g.getFEN(); } catch (e) { return null; }
+    if (!fen || typeof fen !== 'string') return null;
+    let flipped = null;
+    try { const o = g.getOptions && g.getOptions(); if (o && typeof o.flipped === 'boolean') flipped = o.flipped; } catch (e) {}
+    if (flipped === null) try {
+      const pa = g.getPlayingAs && g.getPlayingAs();
+      if (pa === 2 || pa === 'black' || pa === 'b') flipped = true;
+      else if (pa === 1 || pa === 'white' || pa === 'w') flipped = false;
+    } catch (e) {}
+    if (flipped === null) flipped = coordFlip();
+    if (flipped === null) flipped = board.classList.contains('flipped');
+    const pos = {};
+    let found = 0;
+    fen.split(' ')[0].split('/').forEach((row, i) => {
+      const y = 8 - i;
+      let x = 1;
+      for (const ch of row) {
+        if (/\d/.test(ch)) { x += +ch; continue; }
+        const t = (ch === ch.toUpperCase() ? 'w' : 'b') + ch.toLowerCase();
+        const c = flipped ? 8 - x : x - 1, r = flipped ? y - 1 : 8 - y;
+        pos[c + ',' + r] = t; found++;
+        x++;
+      }
+    });
+    return { pos, bottom: flipped ? 'b' : 'w', found, source: 'FEN' };
+  }
+
   let lastFound = 0;
   // Liefert { pos: {"c,r": "wn", ...}, bottom: 'w' | 'b', found: Anzahl }
   function readPosition() {
+    const fromGame = readFromGame();
+    if (fromGame && fromGame.found) { lastFound = fromGame.found; return fromGame; }
     const pos = {};
     const br = board.getBoundingClientRect();
     if (br.width < 50) return { pos, bottom: 'w', found: 0 };
@@ -180,6 +237,11 @@
     const br = board.getBoundingClientRect();
     lines.push('Brett: <' + board.tagName.toLowerCase() + '> ' + Math.round(br.width) + 'x' + Math.round(br.height)
       + ' | Shadow: ' + (board.shadowRoot ? 'ja' : 'nein') + ' | Figuren erkannt: ' + info.found);
+    const g = board.game;
+    let methods = '';
+    if (g) { try { let o = g, names = new Set(); while (o && o !== Object.prototype && names.size < 60) { Object.getOwnPropertyNames(o).forEach((n) => { if (typeof g[n] === 'function') names.add(n); }); o = Object.getPrototypeOf(o); } methods = Array.from(names).slice(0, 40).join(','); } catch (e) { methods = 'Fehler'; } }
+    lines.push('Quelle: ' + (info.source || 'Elemente') + ' | board.game: ' + (g ? 'ja' : 'nein') + ' | Unten: ' + info.bottom);
+    if (g) lines.push('Methoden: ' + methods);
     lines.push('Seite: ' + location.pathname + ' | Bretter: ' + document.querySelectorAll('wc-chess-board, chess-board').length
       + ' | Canvas im Brett: ' + board.querySelectorAll('canvas').length);
     const seen = new Set();
@@ -369,6 +431,7 @@
     if (!autoLayer) return;
     autoLayer.innerHTML = '';
     if (!showOpp && !showMine) return;
+    if (!helpAllowed()) { showOpp = showMine = false; updateUI(); return; }
     info = info || readPosition();
     const me = info.bottom, opp = me === 'w' ? 'b' : 'w';
     if (showOpp) allMoves(opp, info).forEach((m) => drawArrow(autoLayer, m.from, m.to, OPP_COLOR, 0.55, 0.75));

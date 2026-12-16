@@ -32,8 +32,8 @@
   const style = document.createElement('style');
   style.textContent = `
     #npf-panel{position:fixed;left:50%;transform:translateX(-50%);bottom:10px;z-index:2147483647;
-      display:flex;flex-direction:row;gap:5px;padding:5px;border-radius:26px;background:#1d1b19d9;box-shadow:0 2px 10px #000a}
-    #npf-panel button{width:40px;height:40px;border-radius:50%;border:2px solid #fff3;background:#3a3734;color:#fff;
+      display:flex;flex-direction:row;gap:4px;padding:4px;max-width:98vw;border-radius:26px;background:#1d1b19d9;box-shadow:0 2px 10px #000a}
+    #npf-panel button{width:36px;height:36px;border-radius:50%;border:2px solid #fff3;background:#3a3734;color:#fff;
       font-size:17px;display:flex;align-items:center;justify-content:center;padding:0;flex:none;
       -webkit-tap-highlight-color:transparent;font-family:sans-serif}
     #npf-panel button.on{background:#81b64c;border-color:#fff}
@@ -41,6 +41,8 @@
     #npf-panel #npf-mine.on{background:${MY_COLOR}}
     #npf-panel .dot{width:18px;height:18px;border-radius:50%}
     #npf-panel .txt{font-size:9px;font-weight:700;line-height:1}
+    #npf-panel #npf-diag-btn{font-size:16px}
+    #npf-panel #npf-diag-btn.warn{background:#e0a800;color:#000}
     html,body{overflow-x:hidden!important;overscroll-behavior:none!important}
     html.npf-lock,html.npf-lock body{overflow:hidden!important;touch-action:none}`;
   document.head.appendChild(style);
@@ -55,7 +57,8 @@
     <button id="npf-snap" class="txt" title="Einrasten">ZIEL</button>
     <button id="npf-auto" class="txt" title="Nach Zug löschen">AUTO</button>
     <button id="npf-lock" title="Scrollen sperren">🔒</button>
-    <button id="npf-clear" title="Alles löschen">🗑️</button>`;
+    <button id="npf-clear" title="Alles löschen">🗑️</button>
+    <button id="npf-diag-btn" class="txt" title="Diagnose">?</button>`;
   document.body.appendChild(panel);
   const $ = (id) => panel.querySelector(id);
 
@@ -85,32 +88,57 @@
     if (lock && board && board.scrollIntoView) board.scrollIntoView({ block: 'center' });
     updateUI();
   };
+  $('#npf-diag-btn').onclick = () => { if (board) diagnose(); else alert('Kein Schachbrett auf dieser Seite gefunden.'); };
   $('#npf-clear').onclick = () => {
     marks.clear(); showOpp = false; showMine = false; lastAutoSig = null;
     updateUI(); render(); renderAuto();
   };
 
   // ---------- Stellung lesen ----------
+  // Figuren werden breit gesucht: im Brett, in seinem Shadow-DOM und notfalls in der ganzen Seite.
   // Jede Figur wird über ihre echte Lage auf dem Bildschirm einem Feld zugeordnet
   // (c = Spalte von links 0..7, r = Reihe von oben 0..7). Typ z. B. "wn" = weißer Springer.
+  const TYPE_RE = /(?:^|[^a-z])([wb][pnbrqk])(?:[^a-z]|$)/;
   function pieceType(p) {
-    const c = p.getAttribute('class') || '';
-    let t = c.match(/\b([wb][pnbrqk])\b/);
+    const cls = (p.getAttribute('class') || '');
+    let t = cls.match(/\b([wb][pnbrqk])\b/);
     if (t) return t[1];
-    const bg = getComputedStyle(p).backgroundImage || '';
+    for (const a of ['data-piece', 'data-type', 'piece', 'aria-label', 'alt', 'href', 'xlink:href', 'src']) {
+      const v = (p.getAttribute(a) || '').toLowerCase();
+      if (!v) continue;
+      t = v.match(/\/([wb][pnbrqk])\.(png|svg|webp)/) || v.match(TYPE_RE);
+      if (t) return t[1];
+      const m = v.match(/(white|black)\s*(pawn|knight|bishop|rook|queen|king)/);
+      if (m) return (m[1] === 'white' ? 'w' : 'b') + { pawn: 'p', knight: 'n', bishop: 'b', rook: 'r', queen: 'q', king: 'k' }[m[2]];
+    }
+    const bg = (getComputedStyle(p).backgroundImage || '');
     t = bg.match(/\/([wb][pnbrqk])\.(png|svg|webp)/);
     return t ? t[1] : null;
   }
 
-  // Liefert { pos: {"c,r": "wn", ...}, bottom: 'w' | 'b' }  (bottom = Farbe, die unten spielt = du)
+  function candidates() {
+    const roots = [board];
+    if (board.shadowRoot) roots.push(board.shadowRoot);
+    const list = [];
+    const sel = '.piece, [class*="piece"], [data-piece], img, use, image';
+    roots.forEach((r) => r.querySelectorAll(sel).forEach((e) => list.push(e)));
+    if (!list.length) document.querySelectorAll('.piece, [class*="piece"], [data-piece]').forEach((e) => list.push(e));
+    return list;
+  }
+
+  let lastFound = 0;
+  // Liefert { pos: {"c,r": "wn", ...}, bottom: 'w' | 'b', found: Anzahl }
   function readPosition() {
     const pos = {};
     const br = board.getBoundingClientRect();
-    if (br.width < 50) return { pos, bottom: 'w' };
+    if (br.width < 50) return { pos, bottom: 'w', found: 0 };
     const q = br.width / 8;
-    let flipVotes = 0, normalVotes = 0, wSum = 0, wN = 0, bSum = 0, bN = 0;
-    board.querySelectorAll('.piece').forEach((p) => {
-      if (p.classList.contains('dragging')) return;
+    let flipVotes = 0, normalVotes = 0, wSum = 0, wN = 0, bSum = 0, bN = 0, found = 0;
+    candidates().forEach((p) => {
+      if (p.closest && p.closest('#npf-panel')) return;
+      if (svg && svg.contains(p)) return;
+      const cls = p.getAttribute('class') || '';
+      if (/dragging/.test(cls)) return;
       const t = pieceType(p);
       if (!t) return;
       const r0 = p.getBoundingClientRect();
@@ -118,8 +146,9 @@
       const c = Math.floor((r0.left + r0.width / 2 - br.left) / q);
       const r = Math.floor((r0.top + r0.height / 2 - br.top) / q);
       if (c < 0 || c > 7 || r < 0 || r > 7) return;
-      pos[c + ',' + r] = t;
-      const sq = (p.getAttribute('class') || '').match(/square-(\d)(\d)/);
+      if (pos[c + ',' + r]) return;
+      pos[c + ',' + r] = t; found++;
+      const sq = cls.match(/square-(\d)(\d)/);
       if (sq) {
         if (c === +sq[1] - 1 && r === 8 - +sq[2]) normalVotes++;
         else if (c === 8 - +sq[1] && r === +sq[2] - 1) flipVotes++;
@@ -131,7 +160,46 @@
     else if (board.classList.contains('flipped')) whiteBottom = false;
     else if (wN && bN) whiteBottom = wSum / wN >= bSum / bN;
     else whiteBottom = true;
-    return { pos, bottom: whiteBottom ? 'w' : 'b' };
+    lastFound = found;
+    return { pos, bottom: whiteBottom ? 'w' : 'b', found };
+  }
+
+  // ---------- Diagnose ----------
+  function diagnose() {
+    const info = readPosition();
+    const lines = [];
+    const br = board.getBoundingClientRect();
+    lines.push('Brett: <' + board.tagName.toLowerCase() + '> ' + Math.round(br.width) + 'x' + Math.round(br.height)
+      + ' | Shadow: ' + (board.shadowRoot ? 'ja' : 'nein') + ' | Figuren erkannt: ' + info.found);
+    lines.push('Seite: ' + location.pathname + ' | Bretter: ' + document.querySelectorAll('wc-chess-board, chess-board').length
+      + ' | Canvas im Brett: ' + board.querySelectorAll('canvas').length);
+    const seen = new Set();
+    const walk = (root, depth) => {
+      if (!root || depth > 4) return;
+      Array.from(root.children || []).forEach((e) => {
+        const key = e.tagName.toLowerCase() + '.' + (e.getAttribute('class') || '').slice(0, 60);
+        if (!seen.has(key) && seen.size < 25) {
+          seen.add(key);
+          const bg = (getComputedStyle(e).backgroundImage || '').slice(0, 60);
+          lines.push('  '.repeat(depth) + key + (bg && bg !== 'none' ? '  bg=' + bg : ''));
+        }
+        walk(e, depth + 1);
+        if (e.shadowRoot) walk(e.shadowRoot, depth + 1);
+      });
+    };
+    walk(board, 0);
+    if (board.shadowRoot) walk(board.shadowRoot, 0);
+    let box = document.getElementById('npf-diag');
+    if (!box) {
+      box = document.createElement('pre');
+      box.id = 'npf-diag';
+      Object.assign(box.style, { position: 'fixed', left: '4px', right: '4px', top: '4px', maxHeight: '55vh', overflow: 'auto',
+        zIndex: '2147483647', background: '#000e', color: '#0f0', font: '10px monospace', padding: '6px',
+        whiteSpace: 'pre-wrap', borderRadius: '6px' });
+      box.onclick = () => box.remove();
+      document.body.appendChild(box);
+    }
+    box.textContent = 'DIAGNOSE (antippen zum Schließen) – bitte Screenshot schicken\n' + lines.join('\n');
   }
 
   // ---------- Schachregeln (im Bildschirm-Raster) ----------
@@ -284,8 +352,6 @@
   function render() {
     if (!layer) return;
     layer.innerHTML = '';
-    for (const m of marks.values()) if (m.type === 's')
-      layer.appendChild(el('rect', { x: m.sq.c * SQ, y: m.sq.r * SQ, width: SQ, height: SQ, fill: m.color, opacity: '0.5' }));
     for (const m of marks.values()) if (m.type === 'a') drawArrow(layer, m.from, m.to, m.color);
   }
 
@@ -330,7 +396,8 @@
     const start = pointerCell(e).cell;
     const info = readPosition();
     const hasPiece = !!info.pos[start.c + ',' + start.r];
-    const legal = snap ? (hasPiece ? legalMoves(start.c, start.r, info) : []) : null;
+    // Einrasten nur, wenn die Stellung erkannt wurde; sonst frei zeichnen
+    const legal = (snap && info.found > 0) ? (hasPiece ? legalMoves(start.c, start.r, info) : []) : null;
     drag = { start, legal, hasPiece, color: COLORS[colorIdx] };
   }
   function onMove(e) {
@@ -356,11 +423,8 @@
           if (shown) marks.delete(k);
           else marks.set(k, { type: 'a', from: s, to: { c: m.c, r: m.r }, color: drag.color });
         });
-      } else {
-        const k = 's' + s.c + s.r, ex = marks.get(k);
-        if (ex && ex.color === drag.color) marks.delete(k);
-        else marks.set(k, { type: 's', sq: s, color: drag.color });
       }
+      // leeres Feld antippen: nichts tun
     } else {
       const k = arrowKey(s, t), ex = marks.get(k);
       if (ex && ex.color === drag.color) marks.delete(k);
@@ -405,6 +469,7 @@
       if (autoClear && lastSig !== null && marks.size) { marks.clear(); render(); }
       lastSig = sig;
     }
+    $('#npf-diag-btn').classList.toggle('warn', info.found === 0);
     const autoSig = sig + showOpp + showMine;
     if (autoSig !== lastAutoSig) { lastAutoSig = autoSig; renderAuto(info); }
   }, 250);

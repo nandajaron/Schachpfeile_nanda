@@ -42,7 +42,7 @@ public class MainActivity extends Activity {
                 + "• Pfeile verschwinden automatisch nach jedem Zug (AUTO)\n"
                 + "• Pfeile rasten auf erlaubte Felder der Figur ein (ZIEL)\n"
                 + "• Figur antippen = Pfeile zu allen möglichen Zügen\n"
-                + "• Leeres Feld antippen = Feld markieren\n"
+                + ""
                 + "• GEGNER = alle erlaubten Züge des Gegners (rot)\n"
                 + "• ICH = alle deine erlaubten Züge (blau)\n\n"
                 + "Overlay über anderen Apps (nur manuell):\n"

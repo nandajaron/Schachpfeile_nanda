@@ -98,8 +98,8 @@ public class OverlayService extends Service {
 
     private void buildPanel() {
         panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setGravity(Gravity.CENTER_HORIZONTAL);
+        panel.setOrientation(LinearLayout.HORIZONTAL);
+        panel.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView handle = makeButton("⠿");
         handle.setTextSize(22);
@@ -132,8 +132,8 @@ public class OverlayService extends Service {
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                 PixelFormat.TRANSLUCENT);
         panelParams.gravity = Gravity.TOP | Gravity.START;
-        panelParams.x = dm.widthPixels - dp(60);
-        panelParams.y = (int) (dm.heightPixels * 0.55f);
+        panelParams.x = Math.max(0, (dm.widthPixels - dp(6 * 50)) / 2);
+        panelParams.y = dm.heightPixels - dp(130);
         wm.addView(panel, panelParams);
 
         // Leiste am Griff ⠿ verschieben
@@ -163,7 +163,7 @@ public class OverlayService extends Service {
         t.setTextSize(20);
         t.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(46), dp(46));
-        lp.topMargin = dp(4);
+        lp.leftMargin = dp(4);
         t.setLayoutParams(lp);
         styleButton(t, 0xE6262421);
         return t;

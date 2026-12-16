@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess.com Zugpfeile
 // @namespace    nanda.chess.arrows
-// @version      2.0
+// @version      3.0
 // @description  Pfeile auf dem Chess.com-Brett: Auto-Löschen nach Zügen, Einrasten auf erlaubte Felder, alle Züge per Antippen
 // @match        https://www.chess.com/*
 // @grant        none
@@ -14,9 +14,11 @@
   window.__npf = true;
 
   // ---------- Einstellungen ----------
-  const COLORS = ['#ffaa00', '#9fcf3f', '#f42a32', '#48c1f9']; // Orange, Grün, Rot, Blau
+  const COLORS = ['#ffaa00', '#9fcf3f', '#f42a32', '#48c1f9']; // Orange, Grün, Rot, Blau (eigene Pfeile)
+  const OPP_COLOR = '#f42a32';    // Züge des Gegners: rot
+  const MY_COLOR = '#48c1f9';     // eigene Züge: blau
   const NS = 'http://www.w3.org/2000/svg';
-  const SQ = 12.5;                 // Feldgröße in SVG-Einheiten (Brett = 100 x 100)
+  const SQ = 12.5;                // Feldgröße in SVG-Einheiten (Brett = 100 x 100)
   const SHAFT = 2.6, HEAD_LEN = 4.6, HEAD_W = 6.4;
 
   const load = (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : v === '1'; } catch (e) { return d; } };
@@ -24,25 +26,30 @@
 
   let colorIdx = 0;
   let drawMode = false;
-  let autoClear = load('npf_auto', true);   // nach jedem Zug löschen
+  let autoClear = load('npf_auto', true);   // eigene Pfeile nach jedem Zug löschen
   let snap = load('npf_snap', true);        // auf erlaubte Felder einrasten
   let lock = load('npf_lock', true);        // Seite nicht scrollen, wenn ein Brett da ist
+  let showOpp = false;                      // alle Züge des Gegners anzeigen
+  let showMine = false;                     // alle eigenen Züge anzeigen
 
-  let board = null, svg = null, layer = null, previewLayer = null;
-  const marks = new Map();   // Schlüssel -> {type:'a'|'s', from:{c,r}, to:{c,r}, sq:{c,r}, color}
-  let drag = null;           // laufender Zug mit dem Finger
-  let lastSig = null, lastFlip = null;
+  let board = null, svg = null, autoLayer = null, layer = null, previewLayer = null;
+  const marks = new Map();   // eigene Markierungen: {type:'a'|'s', from, to, sq, color}
+  let drag = null;
+  let lastSig = null, lastAutoSig = null;
 
-  // ---------- Bedienknöpfe ----------
+  // ---------- Bedienleiste (waagrecht, unten in der Mitte) ----------
   const style = document.createElement('style');
   style.textContent = `
-    #npf-panel{position:fixed;right:8px;bottom:120px;z-index:2147483647;display:flex;flex-direction:column;gap:7px}
-    #npf-panel button{width:44px;height:44px;border-radius:50%;border:2px solid #fff3;background:#262421e6;color:#fff;
-      font-size:19px;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 8px #0008;padding:0;
+    #npf-panel{position:fixed;left:50%;transform:translateX(-50%);bottom:10px;z-index:2147483647;
+      display:flex;flex-direction:row;gap:5px;padding:5px;border-radius:26px;background:#1d1b19d9;box-shadow:0 2px 10px #000a}
+    #npf-panel button{width:40px;height:40px;border-radius:50%;border:2px solid #fff3;background:#3a3734;color:#fff;
+      font-size:17px;display:flex;align-items:center;justify-content:center;padding:0;flex:none;
       -webkit-tap-highlight-color:transparent;font-family:sans-serif}
     #npf-panel button.on{background:#81b64c;border-color:#fff}
-    #npf-panel .dot{width:20px;height:20px;border-radius:50%}
-    #npf-panel .txt{font-size:10px;font-weight:700}
+    #npf-panel #npf-opp.on{background:${OPP_COLOR}}
+    #npf-panel #npf-mine.on{background:${MY_COLOR}}
+    #npf-panel .dot{width:18px;height:18px;border-radius:50%}
+    #npf-panel .txt{font-size:9px;font-weight:700;line-height:1}
     html,body{overflow-x:hidden!important;overscroll-behavior:none!important}
     html.npf-lock,html.npf-lock body{overflow:hidden!important;touch-action:none}`;
   document.head.appendChild(style);
@@ -50,12 +57,14 @@
   const panel = document.createElement('div');
   panel.id = 'npf-panel';
   panel.innerHTML = `
-    <button id="npf-draw">✏️</button>
-    <button id="npf-color"><span class="dot"></span></button>
-    <button id="npf-snap" class="txt">ZIEL</button>
-    <button id="npf-auto" class="txt">AUTO</button>
-    <button id="npf-clear">🗑️</button>
-    <button id="npf-lock">🔒</button>`;
+    <button id="npf-draw" title="Zeichnen">✏️</button>
+    <button id="npf-color" title="Farbe"><span class="dot"></span></button>
+    <button id="npf-opp" class="txt" title="Alle Züge des Gegners">GEG-<br>NER</button>
+    <button id="npf-mine" class="txt" title="Alle meine Züge">ICH</button>
+    <button id="npf-snap" class="txt" title="Einrasten">ZIEL</button>
+    <button id="npf-auto" class="txt" title="Nach Zug löschen">AUTO</button>
+    <button id="npf-lock" title="Scrollen sperren">🔒</button>
+    <button id="npf-clear" title="Alles löschen">🗑️</button>`;
   document.body.appendChild(panel);
   const $ = (id) => panel.querySelector(id);
 
@@ -63,9 +72,11 @@
     $('#npf-draw').classList.toggle('on', drawMode);
     $('#npf-snap').classList.toggle('on', snap);
     $('#npf-auto').classList.toggle('on', autoClear);
-    $('.dot').style.background = COLORS[colorIdx];
+    $('#npf-opp').classList.toggle('on', showOpp);
+    $('#npf-mine').classList.toggle('on', showMine);
     $('#npf-lock').classList.toggle('on', lock);
     $('#npf-lock').textContent = lock ? '🔒' : '🔓';
+    $('.dot').style.background = COLORS[colorIdx];
     document.documentElement.classList.toggle('npf-lock', lock && !!board && board.isConnected);
     if (svg) {
       svg.style.pointerEvents = drawMode ? 'auto' : 'none';
@@ -74,18 +85,23 @@
   }
   $('#npf-draw').onclick = () => { drawMode = !drawMode; updateUI(); };
   $('#npf-color').onclick = () => { colorIdx = (colorIdx + 1) % COLORS.length; updateUI(); };
+  $('#npf-opp').onclick = () => { showOpp = !showOpp; lastAutoSig = null; updateUI(); renderAuto(); };
+  $('#npf-mine').onclick = () => { showMine = !showMine; lastAutoSig = null; updateUI(); renderAuto(); };
   $('#npf-snap').onclick = () => { snap = !snap; store('npf_snap', snap); updateUI(); };
   $('#npf-auto').onclick = () => { autoClear = !autoClear; store('npf_auto', autoClear); updateUI(); };
   $('#npf-lock').onclick = () => {
     lock = !lock; store('npf_lock', lock);
-    if (lock && board) board.scrollIntoView({ block: 'center' });
+    if (lock && board && board.scrollIntoView) board.scrollIntoView({ block: 'center' });
     updateUI();
   };
-  $('#npf-clear').onclick = () => { marks.clear(); render(); };
+  $('#npf-clear').onclick = () => {
+    marks.clear(); showOpp = false; showMine = false; lastAutoSig = null;
+    updateUI(); render(); renderAuto();
+  };
 
   // ---------- Stellung lesen ----------
-  // Jede Figur wird über ihre echte Lage auf dem Bildschirm einem Feld zugeordnet (c = Spalte von links,
-  // r = Reihe von oben). Figurentyp aus der Klasse (z. B. "wn") oder notfalls aus dem Bildnamen (".../wn.png").
+  // Jede Figur wird über ihre echte Lage auf dem Bildschirm einem Feld zugeordnet
+  // (c = Spalte von links 0..7, r = Reihe von oben 0..7). Typ z. B. "wn" = weißer Springer.
   function pieceType(p) {
     const c = p.getAttribute('class') || '';
     let t = c.match(/\b([wb][pnbrqk])\b/);
@@ -95,11 +111,11 @@
     return t ? t[1] : null;
   }
 
-  // Liefert { pos: {"c,r": "wn", ...}, whiteBottom: true/false }
+  // Liefert { pos: {"c,r": "wn", ...}, bottom: 'w' | 'b' }  (bottom = Farbe, die unten spielt = du)
   function readPosition() {
     const pos = {};
     const br = board.getBoundingClientRect();
-    if (br.width < 50) return { pos, whiteBottom: true };
+    if (br.width < 50) return { pos, bottom: 'w' };
     const q = br.width / 8;
     let flipVotes = 0, normalVotes = 0, wSum = 0, wN = 0, bSum = 0, bN = 0;
     board.querySelectorAll('.piece').forEach((p) => {
@@ -112,7 +128,6 @@
       const r = Math.floor((r0.top + r0.height / 2 - br.top) / q);
       if (c < 0 || c > 7 || r < 0 || r > 7) return;
       pos[c + ',' + r] = t;
-      // Ausrichtung prüfen: Passt die Bildschirmlage zur Klasse square-XY?
       const sq = (p.getAttribute('class') || '').match(/square-(\d)(\d)/);
       if (sq) {
         if (c === +sq[1] - 1 && r === 8 - +sq[2]) normalVotes++;
@@ -125,17 +140,43 @@
     else if (board.classList.contains('flipped')) whiteBottom = false;
     else if (wN && bN) whiteBottom = wSum / wN >= bSum / bN;
     else whiteBottom = true;
-    return { pos, whiteBottom };
+    return { pos, bottom: whiteBottom ? 'w' : 'b' };
   }
 
-  // ---------- Zugregeln (ohne Schach-Prüfung), alles im Bildschirm-Raster ----------
-  function movesFrom(c0, r0, info) {
-    const pos = info.pos;
+  // ---------- Schachregeln (im Bildschirm-Raster) ----------
+  const inside = (c, r) => c >= 0 && c <= 7 && r >= 0 && r <= 7;
+  const STRAIGHT = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  const DIAG = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
+  const KNIGHT = [[1, 2], [2, 1], [2, -1], [1, -2], [-1, -2], [-2, -1], [-2, 1], [-1, 2]];
+  const pawnDir = (color, bottom) => (color === bottom ? -1 : 1);       // unten spielende Bauern laufen nach oben
+  const pawnStartRow = (color, bottom) => (color === bottom ? 6 : 1);
+  const homeRow = (color, bottom) => (color === bottom ? 7 : 0);
+
+  /** Wird Feld (c,r) von einer Figur der Farbe byColor angegriffen? */
+  function attacked(pos, c, r, byColor, bottom) {
+    const at = (a, b) => pos[a + ',' + b];
+    for (const [dc, dr] of KNIGHT) if (at(c + dc, r + dr) === byColor + 'n') return true;
+    for (const [dc, dr] of STRAIGHT.concat(DIAG)) if (at(c + dc, r + dr) === byColor + 'k') return true;
+    const pd = pawnDir(byColor, bottom);
+    if (at(c - 1, r - pd) === byColor + 'p' || at(c + 1, r - pd) === byColor + 'p') return true;
+    const ray = (dirs, types) => dirs.some(([dc, dr]) => {
+      let a = c + dc, b = r + dr;
+      while (inside(a, b)) {
+        const o = at(a, b);
+        if (o) return o[0] === byColor && types.includes(o[1]);
+        a += dc; b += dr;
+      }
+      return false;
+    });
+    return ray(STRAIGHT, 'rq') || ray(DIAG, 'bq');
+  }
+
+  /** Mögliche Züge ohne Schach-Prüfung */
+  function pseudoMoves(c0, r0, pos, bottom) {
     const piece = pos[c0 + ',' + r0];
-    if (!piece) return null;
+    if (!piece) return [];
     const color = piece[0], type = piece[1];
     const at = (c, r) => pos[c + ',' + r];
-    const inside = (c, r) => c >= 0 && c <= 7 && r >= 0 && r <= 7;
     const out = [];
     const slide = (dirs) => dirs.forEach(([dc, dr]) => {
       let c = c0 + dc, r = r0 + dr;
@@ -152,29 +193,24 @@
       const o = at(c, r);
       if (!o || o[0] !== color) out.push({ c, r });
     });
-    const STRAIGHT = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-    const DIAG = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
-    const bottomColor = info.whiteBottom ? 'w' : 'b';
 
     if (type === 'r') slide(STRAIGHT);
     else if (type === 'b') slide(DIAG);
     else if (type === 'q') slide(STRAIGHT.concat(DIAG));
-    else if (type === 'n') step([[1, 2], [2, 1], [2, -1], [1, -2], [-1, -2], [-2, -1], [-2, 1], [-1, 2]]);
+    else if (type === 'n') step(KNIGHT);
     else if (type === 'k') {
       step(STRAIGHT.concat(DIAG));
-      // Rochade (vereinfacht): König auf Grundreihe, Felder bis zum eigenen Eckturm frei
-      const home = color === bottomColor ? 7 : 0;
+      const home = homeRow(color, bottom);
       if (r0 === home) [[0, -1], [7, 1]].forEach(([corner, dir]) => {
         if (at(corner, home) !== color + 'r') return;
         for (let c = c0 + dir; c !== corner; c += dir) if (at(c, home)) return;
-        if (Math.abs(corner - c0) >= 3) out.push({ c: c0 + 2 * dir, r: home });
+        if (Math.abs(corner - c0) >= 3) out.push({ c: c0 + 2 * dir, r: home, castle: dir });
       });
     } else if (type === 'p') {
-      const dir = color === bottomColor ? -1 : 1;          // eigene Bauern laufen vom eigenen Rand weg
-      const startRow = color === bottomColor ? 6 : 1;
+      const dir = pawnDir(color, bottom);
       if (inside(c0, r0 + dir) && !at(c0, r0 + dir)) {
         out.push({ c: c0, r: r0 + dir });
-        if (r0 === startRow && !at(c0, r0 + 2 * dir)) out.push({ c: c0, r: r0 + 2 * dir });
+        if (r0 === pawnStartRow(color, bottom) && !at(c0, r0 + 2 * dir)) out.push({ c: c0, r: r0 + 2 * dir });
       }
       [-1, 1].forEach((dc) => {
         const o = at(c0 + dc, r0 + dir);
@@ -182,6 +218,41 @@
       });
     }
     return out;
+  }
+
+  /** Nur Züge, die wirklich gehen: eigener König darf danach nicht im Schach stehen */
+  function legalMoves(c0, r0, info) {
+    const pos = info.pos, bottom = info.bottom;
+    const piece = pos[c0 + ',' + r0];
+    if (!piece) return null;
+    const color = piece[0], enemy = color === 'w' ? 'b' : 'w';
+    return pseudoMoves(c0, r0, pos, bottom).filter((m) => {
+      if (m.castle) {
+        // Rochade: nicht aus dem Schach heraus und nicht über ein angegriffenes Feld
+        if (attacked(pos, c0, r0, enemy, bottom)) return false;
+        if (attacked(pos, c0 + m.castle, r0, enemy, bottom)) return false;
+      }
+      const next = Object.assign({}, pos);
+      delete next[c0 + ',' + r0];
+      next[m.c + ',' + m.r] = piece;
+      let kc = -1, kr = -1;
+      for (const k in next) if (next[k] === color + 'k') { [kc, kr] = k.split(',').map(Number); break; }
+      if (kc < 0) return true;   // kein König gefunden (z. B. Übungsstellung) -> nicht prüfen
+      return !attacked(next, kc, kr, enemy, bottom);
+    });
+  }
+
+  /** Alle erlaubten Züge einer Farbe; Bauern auf ihrer Startreihe werden ausgelassen */
+  function allMoves(color, info) {
+    const res = [];
+    for (const k in info.pos) {
+      const p = info.pos[k];
+      if (p[0] !== color) continue;
+      const [c, r] = k.split(',').map(Number);
+      if (p[1] === 'p' && r === pawnStartRow(color, info.bottom)) continue;
+      (legalMoves(c, r, info) || []).forEach((m) => res.push({ from: { c, r }, to: { c: m.c, r: m.r } }));
+    }
+    return res;
   }
 
   // ---------- Zeichnen ----------
@@ -192,7 +263,8 @@
     return n;
   }
 
-  function drawArrow(parent, from, to, color) {
+  function drawArrow(parent, from, to, color, opacity, scale) {
+    const k = scale || 1;
     const a = center(from), b = center(to);
     const dc = to.c - from.c, dr = to.r - from.r;
     const knight = (Math.abs(dc) === 1 && Math.abs(dr) === 2) || (Math.abs(dc) === 2 && Math.abs(dr) === 1);
@@ -203,19 +275,21 @@
     const len = Math.hypot(b.x - p.x, b.y - p.y);
     const u = { x: (b.x - p.x) / len, y: (b.y - p.y) / len };
     const n = { x: -u.y, y: u.x };
-    const base = { x: b.x - u.x * HEAD_LEN, y: b.y - u.y * HEAD_LEN };
+    const hl = HEAD_LEN * k, hw = HEAD_W * k;
+    const base = { x: b.x - u.x * hl, y: b.y - u.y * hl };
     const shaft = pts.slice(0, -1).concat([base]).map((q) => q.x + ',' + q.y).join(' ');
     const head = [b,
-      { x: base.x + n.x * HEAD_W / 2, y: base.y + n.y * HEAD_W / 2 },
-      { x: base.x - n.x * HEAD_W / 2, y: base.y - n.y * HEAD_W / 2 }].map((q) => q.x + ',' + q.y).join(' ');
+      { x: base.x + n.x * hw / 2, y: base.y + n.y * hw / 2 },
+      { x: base.x - n.x * hw / 2, y: base.y - n.y * hw / 2 }].map((q) => q.x + ',' + q.y).join(' ');
 
-    const g = el('g', { opacity: '0.8' });
-    g.appendChild(el('polyline', { points: shaft, fill: 'none', stroke: color, 'stroke-width': SHAFT,
+    const g = el('g', { opacity: String(opacity || 0.8) });
+    g.appendChild(el('polyline', { points: shaft, fill: 'none', stroke: color, 'stroke-width': SHAFT * k,
       'stroke-linejoin': 'miter', 'stroke-linecap': 'butt' }));
     g.appendChild(el('polygon', { points: head, fill: color }));
     parent.appendChild(g);
   }
 
+  /** Eigene Pfeile und Markierungen */
   function render() {
     if (!layer) return;
     layer.innerHTML = '';
@@ -224,14 +298,20 @@
     for (const m of marks.values()) if (m.type === 'a') drawArrow(layer, m.from, m.to, m.color);
   }
 
-  const arrowKey = (f, t) => 'a' + f.c + f.r + t.c + t.r;
-  function toggleArrow(f, t, color) {
-    const k = arrowKey(f, t), ex = marks.get(k);
-    if (ex && ex.color === color) marks.delete(k);
-    else marks.set(k, { type: 'a', from: f, to: t, color });
+  /** Automatische Pfeile (Gegner / ich) – werden bei jeder Stellungsänderung neu berechnet */
+  function renderAuto(info) {
+    if (!autoLayer) return;
+    autoLayer.innerHTML = '';
+    if (!showOpp && !showMine) return;
+    info = info || readPosition();
+    const me = info.bottom, opp = me === 'w' ? 'b' : 'w';
+    if (showOpp) allMoves(opp, info).forEach((m) => drawArrow(autoLayer, m.from, m.to, OPP_COLOR, 0.55, 0.75));
+    if (showMine) allMoves(me, info).forEach((m) => drawArrow(autoLayer, m.from, m.to, MY_COLOR, 0.55, 0.75));
   }
 
-  // ---------- Eingabe ----------
+  const arrowKey = (f, t) => 'a' + f.c + f.r + t.c + t.r;
+
+  // ---------- Eingabe (Zeichenmodus) ----------
   function pointerCell(e) {
     const rc = svg.getBoundingClientRect();
     const px = ((e.clientX - rc.left) / rc.width) * 100, py = ((e.clientY - rc.top) / rc.height) * 100;
@@ -239,7 +319,7 @@
     return { px, py, cell: { c: clamp(Math.floor(px / SQ)), r: clamp(Math.floor(py / SQ)) } };
   }
 
-  // Ziel bestimmen: mit Einrasten das erlaubte Feld, das dem Finger am nächsten ist
+  // Ziel: mit Einrasten das erlaubte Feld, das dem Finger am nächsten ist
   function target(e) {
     const p = pointerCell(e);
     if (p.cell.c === drag.start.c && p.cell.r === drag.start.r) return null;
@@ -255,12 +335,11 @@
   function onDown(e) {
     if (!drawMode) return;
     e.preventDefault(); e.stopPropagation();
-    svg.setPointerCapture(e.pointerId);
+    if (svg.setPointerCapture) svg.setPointerCapture(e.pointerId);
     const start = pointerCell(e).cell;
     const info = readPosition();
     const hasPiece = !!info.pos[start.c + ',' + start.r];
-    // Einrasten an: auf einer Figur nur erlaubte Felder, auf leerem Feld nur Markieren (kein Pfeil)
-    const legal = snap ? (hasPiece ? movesFrom(start.c, start.r, info) : []) : null;
+    const legal = snap ? (hasPiece ? legalMoves(start.c, start.r, info) : []) : null;
     drag = { start, legal, hasPiece, color: COLORS[colorIdx] };
   }
   function onMove(e) {
@@ -277,24 +356,24 @@
     const t = target(e);
     const s = drag.start;
     if (!t) {
-      // Antippen
       if (drag.hasPiece && drag.legal) {
-        // Figur angetippt -> alle Züge zeigen bzw. wieder entfernen
-        const all = drag.legal.map((m) => arrowKey(s, m));
-        const shown = all.length && all.every((k) => marks.has(k));
+        // Figur angetippt -> alle ihre Züge zeigen bzw. wieder entfernen
+        const keys = drag.legal.map((m) => arrowKey(s, m));
+        const shown = keys.length && keys.every((k) => marks.has(k));
         drag.legal.forEach((m) => {
           const k = arrowKey(s, m);
           if (shown) marks.delete(k);
-          else marks.set(k, { type: 'a', from: s, to: m, color: drag.color });
+          else marks.set(k, { type: 'a', from: s, to: { c: m.c, r: m.r }, color: drag.color });
         });
       } else {
-        // leeres Feld (oder Einrasten aus) -> Feld markieren
         const k = 's' + s.c + s.r, ex = marks.get(k);
         if (ex && ex.color === drag.color) marks.delete(k);
         else marks.set(k, { type: 's', sq: s, color: drag.color });
       }
     } else {
-      toggleArrow(s, t, drag.color);
+      const k = arrowKey(s, t), ex = marks.get(k);
+      if (ex && ex.color === drag.color) marks.delete(k);
+      else marks.set(k, { type: 'a', from: s, to: { c: t.c, r: t.r }, color: drag.color });
     }
     drag = null;
     render();
@@ -310,16 +389,16 @@
     svg = el('svg', { viewBox: '0 0 100 100', preserveAspectRatio: 'none' });
     Object.assign(svg.style, { position: 'absolute', left: '0', top: '0', width: '100%', height: '100%',
       zIndex: '60', pointerEvents: 'none' });
-    layer = el('g', {}); previewLayer = el('g', {});
-    svg.appendChild(layer); svg.appendChild(previewLayer);
+    autoLayer = el('g', {}); layer = el('g', {}); previewLayer = el('g', {});
+    svg.appendChild(autoLayer); svg.appendChild(layer); svg.appendChild(previewLayer);
     svg.addEventListener('pointerdown', onDown);
     svg.addEventListener('pointermove', onMove);
     svg.addEventListener('pointerup', onUp);
     svg.addEventListener('pointercancel', () => { drag = null; previewLayer.innerHTML = ''; });
     svg.addEventListener('contextmenu', (e) => e.preventDefault());
     board.appendChild(svg);
-    marks.clear(); lastSig = null; lastFlip = null;
-    if (lock) board.scrollIntoView({ block: 'center' });
+    marks.clear(); lastSig = null; lastAutoSig = null;
+    if (lock && board.scrollIntoView) board.scrollIntoView({ block: 'center' });
     updateUI(); render();
   }
 
@@ -328,13 +407,15 @@
     attach();
     if (!board) return;
     if (!board.isConnected) { board = null; updateUI(); return; }
-    const f = flipped();
-    if (lastFlip !== null && f !== lastFlip) { marks.clear(); render(); }
-    lastFlip = f;
-    const pos = readPosition().pos;
-    const sig = Object.keys(pos).sort().map((k) => k + pos[k]).join('|');
-    if (autoClear && lastSig !== null && sig !== lastSig && marks.size) { marks.clear(); render(); }
-    lastSig = sig;
+    const info = readPosition();
+    const sig = info.bottom + '|' + Object.keys(info.pos).sort().map((k) => k + info.pos[k]).join('|');
+    if (sig !== lastSig) {
+      // Stellung hat sich geändert (Zug gemacht oder Brett gedreht)
+      if (autoClear && lastSig !== null && marks.size) { marks.clear(); render(); }
+      lastSig = sig;
+    }
+    const autoSig = sig + showOpp + showMine;
+    if (autoSig !== lastAutoSig) { lastAutoSig = autoSig; renderAuto(info); }
   }, 250);
 
   updateUI();

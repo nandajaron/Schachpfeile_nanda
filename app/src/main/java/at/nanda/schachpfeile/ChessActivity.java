@@ -31,7 +31,9 @@ public class ChessActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
-        s.setLoadWithOverviewMode(true);
+        s.setLoadWithOverviewMode(false);   // nicht herauszoomen -> Brett über volle Breite
+        s.setTextZoom(100);
+        s.setSupportZoom(false);
         s.setUseWideViewPort(true);
 
         CookieManager cm = CookieManager.getInstance();

@@ -37,12 +37,14 @@ public class MainActivity extends Activity {
         root.addView(title);
 
         TextView info = new TextView(this);
-        info.setText("Zeichnet Pfeile und Feldmarkierungen über jede App (z. B. Chess.com) – "
-                + "nur auf deinem Bildschirm sichtbar.\n\n"
-                + "1. Berechtigung „Über anderen Apps anzeigen“ erteilen\n"
-                + "2. Starten\n"
-                + "3. In Chess.com einmal ⚙ drücken und den grünen Rahmen genau auf das Brett ziehen\n"
-                + "4. ✏ an = zeichnen, ✏ aus = normal spielen");
+        info.setText("EMPFOHLEN – Chess.com mit Pfeilen:\n"
+                + "Öffnet Chess.com in der App. Die Stellung wird direkt gelesen:\n"
+                + "• Pfeile verschwinden automatisch nach jedem Zug (AUTO)\n"
+                + "• Pfeile rasten auf erlaubte Felder der Figur ein (ZIEL)\n"
+                + "• Figur antippen = Pfeile zu allen möglichen Zügen\n"
+                + "• Leeres Feld antippen = Feld markieren\n\n"
+                + "Overlay über anderen Apps (nur manuell):\n"
+                + "Berechtigung erteilen → Starten → mit ⚙ Rahmen aufs Brett legen.");
         info.setTextSize(16);
         info.setTextColor(Color.parseColor("#DDDDDD"));
         info.setPadding(0, pad, 0, pad);
@@ -53,13 +55,17 @@ public class MainActivity extends Activity {
         status.setPadding(0, 0, 0, pad);
         root.addView(status);
 
-        Button perm = button("Berechtigung erteilen");
+        Button chess = button("♟ Chess.com mit Pfeilen öffnen");
+        chess.setOnClickListener(v -> startActivity(new Intent(this, ChessActivity.class)));
+        root.addView(chess);
+
+        Button perm = button("Overlay: Berechtigung erteilen");
         perm.setOnClickListener(v -> startActivity(new Intent(
                 Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                 Uri.parse("package:" + getPackageName()))));
         root.addView(perm);
 
-        Button start = button("Starten");
+        Button start = button("Overlay starten");
         start.setOnClickListener(v -> {
             if (!Settings.canDrawOverlays(this)) {
                 Toast.makeText(this, "Zuerst die Berechtigung erteilen", Toast.LENGTH_LONG).show();
@@ -74,7 +80,7 @@ public class MainActivity extends Activity {
         });
         root.addView(start);
 
-        Button stop = button("Beenden");
+        Button stop = button("Overlay beenden");
         stop.setOnClickListener(v -> stopService(new Intent(this, OverlayService.class)));
         root.addView(stop);
 

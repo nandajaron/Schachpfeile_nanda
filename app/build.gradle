@@ -14,7 +14,19 @@ android {
         versionName '1.0'
     }
 
+    signingConfigs {
+        fixed {
+            storeFile rootProject.file('ci.keystore')
+            storePassword System.getenv('SIGNING_PASSWORD') ?: ''
+            keyAlias 'schachpfeile'
+            keyPassword System.getenv('SIGNING_PASSWORD') ?: ''
+        }
+    }
+
     buildTypes {
+        debug {
+            if (rootProject.file('ci.keystore').exists()) signingConfig signingConfigs.fixed
+        }
         release { minifyEnabled false }
     }
 
